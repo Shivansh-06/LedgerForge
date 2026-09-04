@@ -11,6 +11,7 @@ import com.shivansh.payment_ledger_service.repository.PaymentRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import com.shivansh.payment_ledger_service.exception.PaymentNotFoundException;
+import io.micrometer.core.instrument.MeterRegistry;
 
 @Service
 public class PaymentService {
@@ -18,15 +19,18 @@ public class PaymentService {
     private final PaymentRepository paymentRepository;
     private final PaymentCreationService paymentCreationService;
     private final LedgerEntryRepository ledgerEntryRepository;
+    private final MeterRegistry meterRegistry;
 
     public PaymentService(
         PaymentRepository paymentRepository,
         PaymentCreationService paymentCreationService,
-        LedgerEntryRepository ledgerEntryRepository
+        LedgerEntryRepository ledgerEntryRepository,
+        MeterRegistry meterRegistry
     ) {
         this.paymentRepository = paymentRepository;
         this.paymentCreationService = paymentCreationService;
         this.ledgerEntryRepository = ledgerEntryRepository;
+        this.meterRegistry = meterRegistry;
     }
 
     public PaymentResponse createPayment(CreatePaymentRequest request) {
@@ -35,16 +39,23 @@ public class PaymentService {
             .orElse(null);
 
         if (existingPayment != null) {
+            meterRegistry.counter("ledgerforge.payments.idempotency_hits").increment();
             return toPaymentResponse(existingPayment);
         }
 
         try {
-            return paymentCreationService.createNewPayment(request);
+            PaymentResponse response =
+                paymentCreationService.createNewPayment(request);
+
+            meterRegistry.counter("ledgerforge.payments.created").increment();
+
+            return response;
         } catch (DataIntegrityViolationException exception) {
             Payment concurrentPayment = paymentRepository
                 .findByIdempotencyKey(request.idempotencyKey())
                 .orElseThrow();
-
+            
+            meterRegistry.counter("ledgerforge.payments.idempotency_hits").increment();
             return toPaymentResponse(concurrentPayment);
         }
     }

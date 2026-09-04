@@ -10,14 +10,18 @@ import com.shivansh.payment_ledger_service.entity.PaymentStatus;
 import com.shivansh.payment_ledger_service.exception.PaymentNotFoundException;
 import com.shivansh.payment_ledger_service.repository.LedgerEntryRepository;
 import com.shivansh.payment_ledger_service.repository.PaymentRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,11 +29,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
@@ -42,6 +46,12 @@ class PaymentServiceTest {
 
     @Mock
     private LedgerEntryRepository ledgerEntryRepository;
+
+    @Mock
+    private MeterRegistry meterRegistry;
+
+    @Mock
+    private Counter counter;
 
     @InjectMocks
     private PaymentService paymentService;
@@ -77,6 +87,9 @@ class PaymentServiceTest {
         when(paymentCreationService.createNewPayment(request))
             .thenReturn(expectedResponse);
 
+        when(meterRegistry.counter(anyString()))
+            .thenReturn(counter);
+
         PaymentResponse response = paymentService.createPayment(request);
 
         verify(paymentRepository).findByIdempotencyKey("PAY-10001");
@@ -110,6 +123,9 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdempotencyKey(idempotencyKey))
             .thenReturn(Optional.of(existingPayment));
 
+        when(meterRegistry.counter(anyString()))
+            .thenReturn(counter);
+
         PaymentResponse firstResponse = paymentService.createPayment(request);
         PaymentResponse secondResponse = paymentService.createPayment(request);
 
@@ -139,15 +155,22 @@ class PaymentServiceTest {
         verify(paymentCreationService, never())
             .createNewPayment(any(CreatePaymentRequest.class));
     }
-    @Test void shouldThrowPaymentNotFoundExceptionWhenPaymentDoesNotExist() { 
-        Long paymentId = 999L; 
-        when(paymentRepository.findById(paymentId)) 
-            .thenReturn(Optional.empty()); 
-        assertThrows( 
+
+    @Test
+    void shouldThrowPaymentNotFoundExceptionWhenPaymentDoesNotExist() {
+        Long paymentId = 999L;
+
+        when(paymentRepository.findById(paymentId))
+            .thenReturn(Optional.empty());
+
+        assertThrows(
             PaymentNotFoundException.class,
-            () -> paymentService.getPaymentById(paymentId) 
-        ); 
-        verify(paymentRepository).findById(paymentId); }
+            () -> paymentService.getPaymentById(paymentId)
+        );
+
+        verify(paymentRepository).findById(paymentId);
+    }
+
     @Test
     void shouldReturnLedgerEntriesForPayment() {
         Long paymentId = 123L;
@@ -191,10 +214,12 @@ class PaymentServiceTest {
             "CUSTOMER_ACCOUNT",
             response.get(0).account()
         );
+
         assertEquals(
             LedgerEntryType.DEBIT,
             response.get(0).entryType()
         );
+
         assertEquals(
             new BigDecimal("1500.00"),
             response.get(0).amount()
@@ -204,10 +229,12 @@ class PaymentServiceTest {
             "MERCHANT_ACCOUNT",
             response.get(1).account()
         );
+
         assertEquals(
             LedgerEntryType.CREDIT,
             response.get(1).entryType()
         );
+
         assertEquals(
             new BigDecimal("1500.00"),
             response.get(1).amount()
@@ -216,6 +243,7 @@ class PaymentServiceTest {
         verify(paymentRepository).findById(paymentId);
         verify(ledgerEntryRepository).findByPaymentId(paymentId);
     }
+
     @Test
     void shouldThrowPaymentNotFoundExceptionWhenLedgerPaymentDoesNotExist() {
         Long paymentId = 999L;
@@ -264,6 +292,7 @@ class PaymentServiceTest {
             "PAY-10001",
             response.get(0).idempotencyKey()
         );
+
         assertEquals(
             new BigDecimal("1500.00"),
             response.get(0).amount()
@@ -273,6 +302,7 @@ class PaymentServiceTest {
             "PAY-10002",
             response.get(1).idempotencyKey()
         );
+
         assertEquals(
             new BigDecimal("2500.00"),
             response.get(1).amount()
@@ -280,6 +310,7 @@ class PaymentServiceTest {
 
         verify(paymentRepository).findAll();
     }
+
     @Test
     void shouldReturnEmptyListWhenNoPaymentsExist() {
         when(paymentRepository.findAll())
@@ -292,6 +323,7 @@ class PaymentServiceTest {
 
         verify(paymentRepository).findAll();
     }
+
     @Test
     void shouldReturnOriginalPaymentWhenSameIdempotencyKeyHasDifferentRequestData() {
         String idempotencyKey = "PAY-IDEMPOTENT-DIFFERENT-DATA";
@@ -312,6 +344,9 @@ class PaymentServiceTest {
 
         when(paymentRepository.findByIdempotencyKey(idempotencyKey))
             .thenReturn(Optional.of(existingPayment));
+
+        when(meterRegistry.counter(anyString()))
+            .thenReturn(counter);
 
         PaymentResponse response =
             paymentService.createPayment(differentRequest);
@@ -336,5 +371,29 @@ class PaymentServiceTest {
 
         verify(paymentCreationService, never())
             .createNewPayment(any(CreatePaymentRequest.class));
+    }
+    @Test
+    void shouldPropagateDatabaseFailureWhenCreatingPayment() {
+        CreatePaymentRequest request = new CreatePaymentRequest(
+            "DB-FAILURE-TEST",
+            new BigDecimal("1500.00"),
+            "INR"
+        );
+
+        when(paymentRepository.findByIdempotencyKey("DB-FAILURE-TEST"))
+            .thenReturn(Optional.empty());
+
+        when(paymentCreationService.createNewPayment(request))
+            .thenThrow(new DataAccessResourceFailureException(
+                "Database unavailable"
+            ));
+
+        assertThrows(
+            DataAccessResourceFailureException.class,
+            () -> paymentService.createPayment(request)
+        );
+
+        verify(paymentCreationService).createNewPayment(request);
+        verify(meterRegistry, never()).counter("ledgerforge.payments.created");
     }
 }
