@@ -4,7 +4,6 @@ import com.shivansh.payment_ledger_service.dto.CreatePaymentRequest;
 import com.shivansh.payment_ledger_service.dto.LedgerEntryResponse;
 import com.shivansh.payment_ledger_service.dto.PaymentResponse;
 import com.shivansh.payment_ledger_service.service.PaymentService;
-import com.shivansh.payment_ledger_service.dto.PaymentResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import jakarta.validation.Valid;
@@ -24,29 +23,36 @@ public class PaymentController {
 
     @PostMapping
     public ResponseEntity<PaymentResponse> createPayment(
-        @RequestBody CreatePaymentRequest request
+        @Valid @RequestBody CreatePaymentRequest request
     ) {
         PaymentResponse response = paymentService.createPayment(request);
 
         return ResponseEntity.ok(response);
     }
 
+
     @GetMapping("/{id}")
-    public ResponseEntity<PaymentResponse> getPayment(
-        @PathVariable Long id
-    ) {
-        return ResponseEntity.ok().build();
+    public ResponseEntity<PaymentResponse> getPayment(@PathVariable Long id) {
+        PaymentResponse response = paymentService.getPaymentById(id);
+
+        return ResponseEntity.ok(response);
     }
 
+
     @GetMapping("/{id}/ledger")
-    public ResponseEntity<List<LedgerEntryResponse>> getPaymentLedger(
+    public ResponseEntity<List<LedgerEntryResponse>> getLedger(
         @PathVariable Long id
     ) {
-        return ResponseEntity.ok().build();
+        List<LedgerEntryResponse> response =
+            paymentService.getLedgerEntries(id);
+
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping
     public ResponseEntity<List<PaymentResponse>> getPayments() {
-        return ResponseEntity.ok().build();
+        List<PaymentResponse> response = paymentService.getAllPayments();
+
+        return ResponseEntity.ok(response);
     }
 }
