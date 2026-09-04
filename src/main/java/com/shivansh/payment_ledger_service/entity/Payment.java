@@ -89,6 +89,10 @@ public class Payment {
     public List<LedgerEntry> getLedgerEntries() {
         return ledgerEntries;
     }
+    
+    public void markCompleted() {
+        this.status = PaymentStatus.COMPLETED;
+    }
 
     public void addLedgerEntry(LedgerEntry ledgerEntry) {
         ledgerEntries.add(ledgerEntry);
