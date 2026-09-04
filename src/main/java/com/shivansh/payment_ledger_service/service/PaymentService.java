@@ -3,65 +3,52 @@ package com.shivansh.payment_ledger_service.service;
 import com.shivansh.payment_ledger_service.dto.CreatePaymentRequest;
 import com.shivansh.payment_ledger_service.dto.PaymentResponse;
 import com.shivansh.payment_ledger_service.entity.Payment;
-import com.shivansh.payment_ledger_service.entity.PaymentStatus;
 import com.shivansh.payment_ledger_service.repository.PaymentRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-
-import com.shivansh.payment_ledger_service.repository.LedgerEntryRepository;
-
-import com.shivansh.payment_ledger_service.entity.LedgerEntry;
-import com.shivansh.payment_ledger_service.entity.LedgerEntryType;
-
-import java.time.Instant;
 
 @Service
 public class PaymentService {
 
     private final PaymentRepository paymentRepository;
-    private final LedgerEntryRepository ledgerEntryRepository;
+    private final PaymentCreationService paymentCreationService;
 
-    public PaymentService(PaymentRepository paymentRepository, LedgerEntryRepository ledgerEntryRepository) {
+    public PaymentService(
+        PaymentRepository paymentRepository,
+        PaymentCreationService paymentCreationService
+    ) {
         this.paymentRepository = paymentRepository;
-        this.ledgerEntryRepository = ledgerEntryRepository;
+        this.paymentCreationService = paymentCreationService;
     }
 
     public PaymentResponse createPayment(CreatePaymentRequest request) {
-        Payment payment = new Payment(
-            request.idempotencyKey(),
-            request.amount(),
-            request.currency(),
-            PaymentStatus.PENDING,
-            Instant.now()
-        );
+        Payment existingPayment = paymentRepository
+            .findByIdempotencyKey(request.idempotencyKey())
+            .orElse(null);
 
-        Payment savedPayment = paymentRepository.save(payment);
+        if (existingPayment != null) {
+            return toPaymentResponse(existingPayment);
+        }
 
-        LedgerEntry debitEntry = new LedgerEntry(
-            savedPayment,
-            "CUSTOMER_ACCOUNT",
-            LedgerEntryType.DEBIT,
-            savedPayment.getAmount(),
-            savedPayment.getCreatedAt()
-        );
+        try {
+            return paymentCreationService.createNewPayment(request);
+        } catch (DataIntegrityViolationException exception) {
+            Payment concurrentPayment = paymentRepository
+                .findByIdempotencyKey(request.idempotencyKey())
+                .orElseThrow();
 
-        LedgerEntry creditEntry = new LedgerEntry(
-            savedPayment,
-            "MERCHANT_ACCOUNT",
-            LedgerEntryType.CREDIT,
-            savedPayment.getAmount(),
-            savedPayment.getCreatedAt()
-        );
+            return toPaymentResponse(concurrentPayment);
+        }
+    }
 
-        ledgerEntryRepository.save(debitEntry);
-        ledgerEntryRepository.save(creditEntry);
-
+    private PaymentResponse toPaymentResponse(Payment payment) {
         return new PaymentResponse(
-            savedPayment.getId(),
-            savedPayment.getIdempotencyKey(),
-            savedPayment.getAmount(),
-            savedPayment.getCurrency(),
-            savedPayment.getStatus(),
-            savedPayment.getCreatedAt()
+            payment.getId(),
+            payment.getIdempotencyKey(),
+            payment.getAmount(),
+            payment.getCurrency(),
+            payment.getStatus(),
+            payment.getCreatedAt()
         );
     }
 }

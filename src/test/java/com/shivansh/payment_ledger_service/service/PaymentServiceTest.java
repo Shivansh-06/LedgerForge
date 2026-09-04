@@ -2,6 +2,8 @@ package com.shivansh.payment_ledger_service.service;
 
 import com.shivansh.payment_ledger_service.dto.CreatePaymentRequest;
 import com.shivansh.payment_ledger_service.dto.PaymentResponse;
+import com.shivansh.payment_ledger_service.entity.LedgerEntry;
+import com.shivansh.payment_ledger_service.entity.LedgerEntryType;
 import com.shivansh.payment_ledger_service.entity.Payment;
 import com.shivansh.payment_ledger_service.entity.PaymentStatus;
 import com.shivansh.payment_ledger_service.repository.PaymentRepository;
@@ -13,19 +15,15 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
-
-import com.shivansh.payment_ledger_service.repository.LedgerEntryRepository;
-
-import org.mockito.ArgumentCaptor;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-
-import com.shivansh.payment_ledger_service.entity.LedgerEntry;
-import com.shivansh.payment_ledger_service.entity.LedgerEntryType;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
@@ -34,7 +32,7 @@ class PaymentServiceTest {
     private PaymentRepository paymentRepository;
 
     @Mock
-    private LedgerEntryRepository ledgerEntryRepository;
+    private PaymentCreationService paymentCreationService;
 
     @InjectMocks
     private PaymentService paymentService;
@@ -55,69 +53,81 @@ class PaymentServiceTest {
             Instant.parse("2026-09-04T00:00:00Z")
         );
 
-        when(paymentRepository.save(any(Payment.class)))
-            .thenReturn(savedPayment);
+        PaymentResponse expectedResponse = new PaymentResponse(
+            savedPayment.getId(),
+            savedPayment.getIdempotencyKey(),
+            savedPayment.getAmount(),
+            savedPayment.getCurrency(),
+            savedPayment.getStatus(),
+            savedPayment.getCreatedAt()
+        );
+
+        when(paymentRepository.findByIdempotencyKey("PAY-10001"))
+            .thenReturn(Optional.empty());
+
+        when(paymentCreationService.createNewPayment(request))
+            .thenReturn(expectedResponse);
 
         PaymentResponse response = paymentService.createPayment(request);
 
-        ArgumentCaptor<Payment> paymentCaptor =
-            ArgumentCaptor.forClass(Payment.class);
-
-        verify(paymentRepository).save(paymentCaptor.capture());
-
-        Payment paymentSentToRepository = paymentCaptor.getValue();
-
-        ArgumentCaptor<LedgerEntry> ledgerEntryCaptor =
-            ArgumentCaptor.forClass(LedgerEntry.class);
-
-        verify(ledgerEntryRepository, org.mockito.Mockito.times(2))
-            .save(ledgerEntryCaptor.capture());
-
-        var ledgerEntries = ledgerEntryCaptor.getAllValues();
-
-        assertEquals(2, ledgerEntries.size());
-
-        assertEquals(
-            "CUSTOMER_ACCOUNT",
-            ledgerEntries.get(0).getAccount()
-        );
-        assertEquals(
-            LedgerEntryType.DEBIT,
-            ledgerEntries.get(0).getEntryType()
-        );
-        assertEquals(
-            new BigDecimal("1500.00"),
-            ledgerEntries.get(0).getAmount()
-        );
-
-        assertEquals(
-            "MERCHANT_ACCOUNT",
-            ledgerEntries.get(1).getAccount()
-        );
-        assertEquals(
-            LedgerEntryType.CREDIT,
-            ledgerEntries.get(1).getEntryType()
-        );
-        assertEquals(
-            new BigDecimal("1500.00"),
-            ledgerEntries.get(1).getAmount()
-        );
-
-        assertEquals("PAY-10001", paymentSentToRepository.getIdempotencyKey());
-        assertEquals(
-            new BigDecimal("1500.00"),
-            paymentSentToRepository.getAmount()
-        );
-        assertEquals("INR", paymentSentToRepository.getCurrency());
-        assertEquals(
-            PaymentStatus.PENDING,
-            paymentSentToRepository.getStatus()
-        );
+        verify(paymentRepository).findByIdempotencyKey("PAY-10001");
+        verify(paymentCreationService).createNewPayment(request);
 
         assertNotNull(response);
         assertEquals("PAY-10001", response.idempotencyKey());
         assertEquals(new BigDecimal("1500.00"), response.amount());
         assertEquals("INR", response.currency());
         assertEquals(PaymentStatus.COMPLETED, response.status());
+    }
+
+    @Test
+    void shouldReturnExistingPaymentForSameIdempotencyKey() {
+        String idempotencyKey = "PAY-IDEMPOTENT-10001";
+
+        Payment existingPayment = new Payment(
+            idempotencyKey,
+            new BigDecimal("1500.00"),
+            "INR",
+            PaymentStatus.COMPLETED,
+            Instant.parse("2026-09-04T00:00:00Z")
+        );
+
+        CreatePaymentRequest request = new CreatePaymentRequest(
+            idempotencyKey,
+            new BigDecimal("1500.00"),
+            "INR"
+        );
+
+        when(paymentRepository.findByIdempotencyKey(idempotencyKey))
+            .thenReturn(Optional.of(existingPayment));
+
+        PaymentResponse firstResponse = paymentService.createPayment(request);
+        PaymentResponse secondResponse = paymentService.createPayment(request);
+
+        assertEquals(
+            firstResponse.id(),
+            secondResponse.id()
+        );
+
+        assertEquals(
+            idempotencyKey,
+            secondResponse.idempotencyKey()
+        );
+
+        assertEquals(
+            new BigDecimal("1500.00"),
+            secondResponse.amount()
+        );
+
+        assertEquals(
+            PaymentStatus.COMPLETED,
+            secondResponse.status()
+        );
+
+        verify(paymentRepository, times(2))
+            .findByIdempotencyKey(idempotencyKey);
+
+        verify(paymentCreationService, never())
+            .createNewPayment(any(CreatePaymentRequest.class));
     }
 }
